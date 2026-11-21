@@ -10,7 +10,8 @@ function Invoke-GhProbe {
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    foreach ($argument in $Arguments) { [void] $start.ArgumentList.Add($argument) }
+    # These probe arguments are fixed tokens without spaces; Arguments works in Windows PowerShell 5.1.
+    $start.Arguments = $Arguments -join ' '
     $process = [System.Diagnostics.Process]::Start($start)
     $output = $process.StandardOutput.ReadToEnd()
     $errors = $process.StandardError.ReadToEnd()
