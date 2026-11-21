@@ -1,6 +1,6 @@
 # TPY Converter
 
-Blender 4.3 add-on for converting TPY v2 geometry to an editable Blender mesh, while carrying the original TPY archive and entity dictionaries for best-effort export. TopologicPy runs in the configured external Python environment; it is not installed into Blender's Python.
+Blender add-on for converting TPY v2 geometry to an editable Blender mesh, while carrying the original TPY archive and entity dictionaries for best-effort export. TopologicPy runs in the configured external Python environment; it is not installed into Blender's Python.
 
 ## Install and use
 
