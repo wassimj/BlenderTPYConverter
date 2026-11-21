@@ -34,4 +34,4 @@ Blender mesh editing may split faces, change topology and remove exact BREP geom
 
 ## Development and licence
 
-The source files are in `blender_tpy/`. To rebuild the extension with Blender 4.3 or newer, run `blender --command extension build --source-dir blender_tpy --output-filepath dist/TPY-Converter-0.3.2.zip` from this repository folder. The add-on is licensed under GNU LGPL v3.0 only. See `LICENSE` for the LGPL terms and `COPYING` for the incorporated GPL v3.0 terms. TopologicPy is installed separately in the user's chosen Python environment.
+The source files are in `blender_tpy/`. To rebuild the extension with Blender 5.3 or newer, run `blender --command extension build --source-dir blender_tpy --output-filepath dist/TPY-Converter-0.3.2.zip` from this repository folder. The add-on is licensed under GNU LGPL v3.0 only. See `LICENSE` for the LGPL terms and `COPYING` for the incorporated GPL v3.0 terms. TopologicPy is installed separately in the user's chosen Python environment.
