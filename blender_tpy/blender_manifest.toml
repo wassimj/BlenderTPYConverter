@@ -1,0 +1,18 @@
+schema_version = "1.0.0"
+id = "blender_tpy"
+version = "0.3.2"
+name = "TPY Converter"
+tagline = "Edit TopologicPy geometry and dictionaries in Blender"
+maintainer = "Wassim Jabi <wassim@syntopy.io>"
+type = "add-on"
+website = "https://syntopy.io"
+tags = ["Import-Export", "3D View"]
+blender_version_min = "4.3.0"
+license = ["SPDX:LGPL-3.0-only"]
+
+[permissions]
+files = "Import and export TPY files and run an external Python process"
+network = "Install TopologicPy in the selected Python environment"
+
+[build]
+paths = ["__init__.py", "tpy_bridge.py", "LICENSE", "COPYING"]
