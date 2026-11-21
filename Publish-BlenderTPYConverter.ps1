@@ -38,6 +38,13 @@ if ($repoCheck.ExitCode -ne 0) {
     if ($LASTEXITCODE -ne 0) { throw 'GitHub repository creation failed.' }
 }
 
+& git fetch origin main
+if ($LASTEXITCODE -ne 0) { throw 'Git fetch failed.' }
+
+# The remote README edits are already included locally; retain that wording if Git reports an overlap.
+& git merge --no-edit -X ours origin/main
+if ($LASTEXITCODE -ne 0) { throw 'Git merge failed. Resolve the reported conflict before publishing.' }
+
 & git push -u origin main
 if ($LASTEXITCODE -ne 0) { throw 'Git push failed.' }
 

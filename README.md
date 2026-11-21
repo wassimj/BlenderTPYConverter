@@ -1,6 +1,6 @@
 # TPY Converter
 
-Blender 4.3 add-on for converting TPY v2 geometry to an editable Blender mesh, while carrying the original TPY archive and entity dictionaries for best-effort export. TopologicPy runs in the configured external Python environment; it is not installed into Blender's Python.
+Blender add-on for converting TPY v2 geometry to an editable Blender mesh, while carrying the original TPY archive and entity dictionaries for best-effort export. TopologicPy runs in the configured external Python environment; it is not installed into Blender's Python.
 
 ## Install and use
 
@@ -36,4 +36,4 @@ Blender mesh editing may split faces, change topology and remove exact BREP geom
 
 ## Development and licence
 
-The source files are in `blender_tpy/`. To rebuild the extension with Blender 4.3 or newer, run `blender --command extension build --source-dir blender_tpy --output-filepath dist/TPY-Converter-0.3.3.zip` from this repository folder. The add-on is licensed under GNU LGPL v3.0 only. See `LICENSE` for the LGPL terms and `COPYING` for the incorporated GPL v3.0 terms. TopologicPy is installed separately in the user's chosen Python environment.
+The source files are in `blender_tpy/`. To rebuild the extension with Blender 5.3 or newer, run `blender --command extension build --source-dir blender_tpy --output-filepath dist/TPY-Converter-0.3.3.zip` from this repository folder. The add-on is licensed under GNU LGPL v3.0 only. See `LICENSE` for the LGPL terms and `COPYING` for the incorporated GPL v3.0 terms. TopologicPy is installed separately in the user's chosen Python environment.
