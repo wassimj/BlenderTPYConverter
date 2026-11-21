@@ -13,8 +13,8 @@ from bpy.types import AddonPreferences, Operator, Panel
 from bpy_extras.io_utils import ExportHelper, ImportHelper
 
 BRIDGE = Path(__file__).resolve().parent / "tpy_bridge.py"
-SNAPSHOT = "TPY Preservation Record"
-DICTIONARIES = "TPY Dictionary"
+SYSTEM_PROPERTIES = {"tpy_role", "tpy_id", "tpy_graph_path", "tpy_fingerprint",
+                     "tpy_preservation", "tpy_dictionary", "tpy_dictionary_key_map"}
 _install_process = None
 _install_log = None
 
@@ -177,6 +177,132 @@ def evaluated_world_geometry(obj, depsgraph):
         evaluated.to_mesh_clear()
 
 
+def property_value(value):
+    """Convert Blender ID properties to JSON-compatible TPY dictionary values."""
+    if isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if hasattr(value, "items"):
+        return {str(k): property_value(v) for k, v in value.items() if not str(k).startswith("_")}
+    if hasattr(value, "to_list"):
+        value = value.to_list()
+    if isinstance(value, (list, tuple)) or (hasattr(value, "__iter__") and not isinstance(value, (str, bytes))):
+        return [property_value(v) for v in value]
+    return str(value)
+
+
+def custom_properties(data):
+    return {str(key): property_value(data[key]) for key in data.keys()
+            if str(key) not in SYSTEM_PROPERTIES and not str(key).startswith("_")}
+
+
+def put_dictionary_properties(obj, dictionary):
+    aliases = {}
+    encoded = []
+    for key, value in dictionary.items():
+        name = str(key)
+        if name in SYSTEM_PROPERTIES or name.startswith("_"):
+            name = "TPY " + name
+            aliases[name] = str(key)
+        try:
+            obj[name] = value
+        except (TypeError, ValueError):
+            obj[name] = json.dumps(value, ensure_ascii=False)
+            encoded.append(name)
+    obj["tpy_dictionary_key_map"] = json.dumps({"aliases": aliases, "json": encoded})
+
+
+def dictionary_properties(obj):
+    mapping = json.loads(obj.get("tpy_dictionary_key_map", "{}"))
+    aliases = mapping.get("aliases", {})
+    encoded = set(mapping.get("json", []))
+    result = {}
+    for key, value in custom_properties(obj).items():
+        if key in encoded:
+            try:
+                value = json.loads(value)
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"Invalid JSON in custom property {key}: {exc}") from exc
+        result[aliases.get(key, key)] = value
+    return result
+
+
+def put_element_dictionaries(mesh, mapping, root):
+    for kind in ("face", "edge", "vertex"):
+        values = {identifier.rsplit("/", 1)[1]: record["dictionary"]
+                  for identifier, record in mapping.get(kind, {}).items() if record["dictionary"]}
+        mesh["TPY " + kind.title() + " Dictionaries"] = json.dumps(values, ensure_ascii=False)
+
+
+def read_element_dictionaries(mesh, prefix, source):
+    edits = {}
+    for kind in ("face", "edge", "vertex"):
+        label = "TPY " + kind.title() + " Dictionaries"
+        value = json.loads(mesh.get(label, "{}"))
+        if not isinstance(value, dict) or any(not isinstance(d, dict) for d in value.values()):
+            raise ValueError(f"{label} must be JSON mapping element indices to dictionaries")
+        old = source.get(kind, {})
+        for index in set(value) | {key.rsplit("/", 1)[1] for key in old}:
+            key = f"{prefix}/{kind}/{index}"
+            dictionary = value.get(index, {})
+            if dictionary != old.get(key, {}).get("dictionary", {}):
+                edits[key] = dictionary
+    return edits
+
+
+def color_value(value):
+    return [round(float(v), 6) for v in value[:3]]
+
+
+def mesh_metadata(obj):
+    """Collect source mesh properties, named attributes and displayed colours."""
+    mesh = obj.data
+    if obj.mode == "EDIT":
+        obj.update_from_editmode()
+    attributes = {}
+    for attr in mesh.attributes:
+        if (attr.name.startswith(("tpy_", ".")) or attr.name in {"position", "material_index", "sharp_face", "crease_edge"}
+                or attr.domain not in {"POINT", "EDGE", "FACE", "CORNER"}):
+            continue
+        values = []
+        for item in attr.data:
+            if hasattr(item, "color"):
+                values.append(color_value(item.color))
+            elif hasattr(item, "value"):
+                values.append(property_value(item.value))
+            elif hasattr(item, "vector"):
+                values.append(property_value(item.vector))
+            else:
+                values.append(None)
+        attributes[attr.name] = {"domain": attr.domain, "values": values,
+                                 "color": attr.data_type in {"FLOAT_COLOR", "BYTE_COLOR"}}
+    faces = []
+    for polygon in mesh.polygons:
+        face = {}
+        material = mesh.materials[polygon.material_index] if polygon.material_index < len(mesh.materials) else None
+        if material:
+            face["material"] = material.name
+            face["color"] = color_value(material.diffuse_color)
+        for name, attr in attributes.items():
+            if not attr["color"]:
+                continue
+            if attr["domain"] == "FACE":
+                colors = [attr["values"][polygon.index]]
+            elif attr["domain"] == "POINT":
+                colors = [attr["values"][i] for i in polygon.vertices]
+            elif attr["domain"] == "CORNER":
+                colors = [attr["values"][i] for i in polygon.loop_indices]
+            else:
+                continue
+            if colors:
+                face["color"] = [round(sum(c[i] for c in colors) / len(colors), 6) for i in range(3)]
+                break
+        faces.append(face)
+    return {"properties": custom_properties(obj), "mesh_properties": custom_properties(mesh),
+            "attributes": attributes, "faces": faces}
+
+
 def digest(data):
     return hashlib.sha256(json.dumps(data, separators=(",", ":")).encode("utf-8")).hexdigest()
 
@@ -283,38 +409,6 @@ def snapshot_data():
     return json.loads(zlib.decompress(base64.b85decode(root["tpy_preservation"])))
 
 
-def active_entity(context):
-    scene = context.scene
-    obj = context.active_object
-    if not obj or obj.type != "MESH":
-        raise ValueError("Select an imported mesh or mesh element")
-    if obj.get("tpy_role") == "child":
-        return obj["tpy_id"]
-    if obj.get("tpy_role") == "graph":
-        key = "graph:" + obj["tpy_graph_path"]
-        if obj.mode != "EDIT":
-            return key
-        obj.update_from_editmode()
-        for kind, elements in (("edge", obj.data.edges), ("vertex", obj.data.vertices)):
-            attribute = obj.data.attributes.get("tpy_graph_" + kind + "_id")
-            selected = {attribute.data[i].value for i, element in enumerate(elements) if element.select} if attribute else set()
-            if len(selected) == 1 and 0 not in selected:
-                return f"{key}/{kind}/{selected.pop() - 1}"
-        raise ValueError("Select one identified graph edge or vertex in Edit Mode")
-    if obj.name != scene.tpy_root:
-        raise ValueError("Select the TPY geometry mesh")
-    if obj.mode != "EDIT":
-        return snapshot_data()["root"]
-    obj.update_from_editmode()
-    for kind, elements in (("face", obj.data.polygons), ("edge", obj.data.edges), ("vertex", obj.data.vertices)):
-        attribute = obj.data.attributes.get("tpy_" + kind + "_id")
-        selected = [attribute.data[i].value for i, element in enumerate(elements) if element.select] if attribute else []
-        selected = set(selected)
-        if len(selected) == 1 and 0 not in selected:
-            return f"{snapshot_data()['root']}/{kind}/{selected.pop() - 1}"
-    raise ValueError("Select one identified face, edge or vertex in Edit Mode")
-
-
 class TPY_OT_open(Operator, ImportHelper):
     bl_idname = "tpy.open"
     bl_label = "Import TPY as mesh"
@@ -341,19 +435,28 @@ class TPY_OT_open(Operator, ImportHelper):
             root = create_mesh("TPY Geometry", data["geometry"], collection)
             root["tpy_role"] = "root"
             assign_ids(root, data)
+            put_dictionary_properties(root, data["snapshot"].get("root_dictionary", {}))
+            put_element_dictionaries(root.data, data["snapshot"].get("mapping", {}), data["snapshot"]["root"])
             apply_face_colors(root, data["snapshot"])
             root["tpy_fingerprint"] = digest(local_geometry(root))
             for child in data["children"]:
                 obj = create_mesh(child["type"] + " " + child["id"], child["geometry"], collection)
                 obj["tpy_role"] = "child"
                 obj["tpy_id"] = child["id"]
-                obj["tpy_dictionary"] = json.dumps(child["dictionary"], ensure_ascii=False)
+                put_dictionary_properties(obj, child["dictionary"])
                 obj["tpy_fingerprint"] = digest(local_geometry(obj))
                 obj.parent = root
             for index, graph in enumerate(data.get("graphs", [])):
                 obj = create_mesh(f"TPY Graph {index + 1}", graph["geometry"], collection)
                 obj["tpy_role"] = "graph"
                 obj["tpy_graph_path"] = json.dumps(graph["path"], separators=(",", ":"))
+                graph_record = next((g for g in data["snapshot"].get("graphs", []) if g["path"] == graph["path"]), None)
+                if graph_record:
+                    put_dictionary_properties(obj, graph_record.get("dictionary", {}))
+                    for kind in ("vertex", "edge"):
+                        obj.data["TPY " + kind.title() + " Dictionaries"] = json.dumps(
+                            {str(i): d for i, d in enumerate(graph_record.get(kind + "_dictionaries", [])) if d},
+                            ensure_ascii=False)
                 obj["tpy_fingerprint"] = digest(local_geometry(obj))
                 obj.parent = root
                 obj.display_type = "WIRE"
@@ -368,7 +471,6 @@ class TPY_OT_open(Operator, ImportHelper):
             scene.tpy_source = self.filepath
             scene.tpy_root = root.name
             scene.tpy_report = ""
-            scene.tpy_edits = "{}"
             bpy.ops.object.select_all(action="DESELECT")
             root.select_set(True)
             context.view_layer.objects.active = root
@@ -379,101 +481,89 @@ class TPY_OT_open(Operator, ImportHelper):
             return {"CANCELLED"}
 
 
-class TPY_OT_edit_dictionary(Operator):
-    bl_idname = "tpy.edit_dictionary"
-    bl_label = "Edit selected dictionary"
-
-    def execute(self, context):
-        try:
-            key = active_entity(context)
-            snapshot = snapshot_data()
-            if key == snapshot["root"]:
-                from_root = snapshot.get("root_dictionary", {})
-            elif key.startswith("graph:"):
-                graph_key = key.split("/", 1)[0]
-                path = json.loads(graph_key[len("graph:"):])
-                graph = next(g for g in snapshot.get("graphs", []) if g["path"] == path)
-                if key == graph_key:
-                    from_root = graph["dictionary"]
-                else:
-                    _, kind, number = key.rsplit("/", 2)
-                    from_root = graph[kind + "_dictionaries"][int(number)]
-            elif key in snapshot["mapping"].get(key.rsplit("/", 2)[-2], {}):
-                from_root = snapshot["mapping"][key.rsplit("/", 2)[-2]][key]["dictionary"]
-            else:
-                child = context.active_object
-                from_root = snapshot.get("child_dictionaries", {}).get(key, json.loads(child.get("tpy_dictionary", "{}")))
-            edits = json.loads(context.scene.tpy_edits)
-            text = bpy.data.texts.get(DICTIONARIES) or bpy.data.texts.new(DICTIONARIES)
-            text.clear()
-            text.write(json.dumps(edits.get(key, from_root), ensure_ascii=False, indent=2))
-            text["tpy_key"] = key
-            context.area.type = "TEXT_EDITOR"
-            context.area.spaces.active.text = text
-            self.report({"INFO"}, f"Edit JSON for {key}, then Apply selected dictionary in TPY tab")
-            return {"FINISHED"}
-        except Exception as exc:
-            self.report({"ERROR"}, str(exc)[:300])
-            return {"CANCELLED"}
-
-
-class TPY_OT_apply_dictionary(Operator):
-    bl_idname = "tpy.apply_dictionary"
-    bl_label = "Apply selected dictionary"
-
-    def execute(self, context):
-        try:
-            key = active_entity(context)
-            text = bpy.data.texts.get(DICTIONARIES)
-            if not text or text.get("tpy_key") != key:
-                raise ValueError("Open this entity's dictionary first")
-            value = json.loads(text.as_string())
-            if not isinstance(value, dict):
-                raise ValueError("Dictionary must be a JSON object")
-            edits = json.loads(context.scene.tpy_edits)
-            edits[key] = value
-            context.scene.tpy_edits = json.dumps(edits)
-            if key in snapshot_data()["mapping"].get("face", {}):
-                apply_face_colors(bpy.data.objects[context.scene.tpy_root], snapshot_data(), edits)
-            self.report({"INFO"}, f"Staged dictionary for {key}")
-            return {"FINISHED"}
-        except Exception as exc:
-            self.report({"ERROR"}, str(exc)[:300])
-            return {"CANCELLED"}
-
-
 class TPY_OT_export(Operator, ExportHelper):
     bl_idname = "tpy.export"
-    bl_label = "Export TPY and report"
+    bl_label = "Export TPY"
+    bl_description = "Export selected Blender meshes, preserving TPY records when the imported model is selected"
     filename_ext = ".tpy"
     filter_glob: StringProperty(default="*.tpy", options={"HIDDEN"})
 
     def invoke(self, context, event):
-        source = context.scene.tpy_source
-        self.filepath = str(Path(source).with_name(Path(source).stem + "_edited.tpy"))
+        selected = [obj for obj in context.selected_objects if obj.type == "MESH"]
+        imported = [obj for obj in selected if obj.get("tpy_role") in {"root", "child", "graph"}]
+        if imported and context.scene.tpy_source:
+            source = Path(context.scene.tpy_source)
+            self.filepath = str(source.with_name(source.stem + "_edited.tpy"))
+        else:
+            self.filepath = str(Path(bpy.path.abspath("//")) / "selected_meshes.tpy")
         return super().invoke(context, event)
 
     def execute(self, context):
         try:
             scene = context.scene
-            root = bpy.data.objects.get(scene.tpy_root)
-            if root is None:
-                raise ValueError("Import a TPY file first")
+            selected = [obj for obj in context.selected_objects if obj.type == "MESH"]
+            if not selected:
+                raise ValueError("Select at least one mesh object")
+            imported = [obj for obj in selected if obj.get("tpy_role") in {"root", "child", "graph"}]
+            if not imported:
+                depsgraph = context.evaluated_depsgraph_get()
+                objects = [{"name": obj.name, "geometry": evaluated_world_geometry(obj, depsgraph),
+                            "source_geometry": world_geometry(obj), "metadata": mesh_metadata(obj)}
+                           for obj in selected]
+                with tempfile.TemporaryDirectory() as tmp:
+                    request = Path(tmp) / "selected.json"
+                    request.write_text(json.dumps({"objects": objects}), encoding="utf-8")
+                    report = bridge(scene, "export_selection", request, self.filepath)
+                scene.tpy_report = report
+                self.report({"INFO"}, f"Exported {len(selected)} mesh object(s): {self.filepath}")
+                return {"FINISHED"}
+            if len(imported) != len(selected) or len({obj if obj.get("tpy_role") == "root" else obj.parent for obj in imported}) != 1:
+                raise ValueError("Select one imported TPY model or only ordinary Blender meshes")
+            root = next((obj if obj.get("tpy_role") == "root" else obj.parent for obj in imported), None)
+            if root is None or "tpy_preservation" not in root:
+                raise ValueError("Imported TPY preservation record is missing")
+            if scene.tpy_root != root.name:
+                scene.tpy_root = root.name
             if Path(self.filepath).resolve() == Path(scene.tpy_source).resolve():
                 raise ValueError("Choose another filename to preserve the original")
             snapshot = snapshot_data()
+            edits = {}
+            root_dictionary = dictionary_properties(root)
+            if root_dictionary != snapshot.get("root_dictionary", {}):
+                edits[snapshot["root"]] = root_dictionary
+            edits.update(read_element_dictionaries(root.data, snapshot["root"], snapshot.get("mapping", {})))
             children = []
             for obj in bpy.data.objects:
                 if obj.get("tpy_role") != "child" or obj.parent != root:
                     continue
                 changed = digest(local_geometry(obj)) != obj.get("tpy_fingerprint") or not identity_matrix(obj.matrix_basis)
+                dictionary = dictionary_properties(obj)
+                if dictionary != snapshot.get("child_dictionaries", {}).get(obj["tpy_id"], {}):
+                    edits[obj["tpy_id"]] = dictionary
                 children.append({"id": obj["tpy_id"], "changed": changed,
                                  "geometry": world_geometry(obj) if changed else None})
             graphs = []
             for obj in bpy.data.objects:
                 if obj.get("tpy_role") != "graph" or obj.parent != root:
                     continue
-                graphs.append({"path": json.loads(obj["tpy_graph_path"]),
+                path = json.loads(obj["tpy_graph_path"])
+                graph_record = next((g for g in snapshot.get("graphs", []) if g["path"] == path), None)
+                key = "graph:" + json.dumps(path, separators=(",", ":"))
+                if graph_record:
+                    dictionary = dictionary_properties(obj)
+                    if dictionary != graph_record.get("dictionary", {}):
+                        edits[key] = dictionary
+                    for kind in ("vertex", "edge"):
+                        label = "TPY " + kind.title() + " Dictionaries"
+                        values = json.loads(obj.data.get(label, "{}"))
+                        if not isinstance(values, dict) or any(not isinstance(d, dict) for d in values.values()):
+                            raise ValueError(f"{label} must map indices to dictionaries")
+                        originals = graph_record.get(kind + "_dictionaries", [])
+                        for index in set(values) | {str(i) for i in range(len(originals))}:
+                            old = originals[int(index)] if index.isdigit() and int(index) < len(originals) else {}
+                            if values.get(index, {}) != old:
+                                edits[f"{key}/{kind}/{index}"] = values.get(index, {})
+                graphs.append({"path": path,
                                "changed": digest(local_geometry(obj)) != obj.get("tpy_fingerprint") or not identity_matrix(obj.matrix_basis),
                                "geometry": world_geometry(obj),
                                "vertex_ids": [v.value for v in obj.data.attributes["tpy_graph_vertex_id"].data],
@@ -487,7 +577,7 @@ class TPY_OT_export(Operator, ExportHelper):
                        "geometry_changed": changed, "matrix_changed": not identity_matrix(root.matrix_world),
                        "matrix": [list(row) for row in root.matrix_world], "children": children,
                        "graphs": graphs,
-                       "dictionaries": json.loads(scene.tpy_edits)}
+                        "dictionaries": edits}
             with tempfile.TemporaryDirectory() as tmp:
                 request = Path(tmp) / "request.json"
                 request.write_text(json.dumps(payload), encoding="utf-8")
@@ -500,45 +590,8 @@ class TPY_OT_export(Operator, ExportHelper):
             return {"CANCELLED"}
 
 
-class TPY_OT_export_selection(Operator, ExportHelper):
-    bl_idname = "tpy.export_selection"
-    bl_label = "Export selected meshes to TPY"
-    bl_description = "Convert the selected Blender mesh objects to TPY geometry"
-    filename_ext = ".tpy"
-    filter_glob: StringProperty(default="*.tpy", options={"HIDDEN"})
-
-    @classmethod
-    def poll(cls, context):
-        return any(obj.type == "MESH" for obj in context.selected_objects)
-
-    def invoke(self, context, event):
-        self.filepath = str(Path(bpy.path.abspath("//")) / "selected_meshes.tpy")
-        return super().invoke(context, event)
-
-    def execute(self, context):
-        try:
-            selected = [obj for obj in context.selected_objects if obj.type == "MESH"]
-            if not selected:
-                raise ValueError("Select at least one Blender mesh object")
-            if context.scene.tpy_source and Path(self.filepath).resolve() == Path(context.scene.tpy_source).resolve():
-                raise ValueError("Choose a different filename to preserve the imported TPY")
-            depsgraph = context.evaluated_depsgraph_get()
-            objects = [{"name": obj.name, "geometry": evaluated_world_geometry(obj, depsgraph)}
-                       for obj in selected]
-            with tempfile.TemporaryDirectory() as tmp:
-                request = Path(tmp) / "selected.json"
-                request.write_text(json.dumps({"objects": objects}), encoding="utf-8")
-                report = bridge(context.scene, "export_selection", request, self.filepath)
-            context.scene.tpy_report = report
-            self.report({"INFO"}, f"Exported {len(selected)} selected mesh object(s): {self.filepath}")
-            return {"FINISHED"}
-        except Exception as exc:
-            self.report({"ERROR"}, str(exc)[:300])
-            return {"CANCELLED"}
-
-
-def menu_export_selection(self, context):
-    self.layout.operator(TPY_OT_export_selection.bl_idname, text="Selected Meshes to TPY (.tpy)")
+def menu_export(self, context):
+    self.layout.operator(TPY_OT_export.bl_idname, text="TPY (.tpy)")
 
 
 class TPY_PT_panel(Panel):
@@ -558,39 +611,30 @@ class TPY_PT_panel(Panel):
             layout.label(text=prefs.dependency_status, icon="INFO")
         layout.operator("tpy.check_dependency", icon="FILE_REFRESH")
         layout.operator("tpy.open", icon="IMPORT")
-        layout.operator("tpy.export_selection", icon="EXPORT")
+        layout.operator("tpy.export", icon="EXPORT")
         if not scene.tpy_root:
             return
-        layout.label(text=Path(scene.tpy_source).name)
-        layout.label(text="Select objects in viewport or Outliner")
-        layout.label(text="Select one mesh element in Edit Mode")
-        layout.label(text="Graph vertices and edges: edit graph mesh")
-        layout.operator("tpy.edit_dictionary", icon="TEXT")
-        layout.operator("tpy.apply_dictionary", icon="CHECKMARK")
-        layout.separator()
-        layout.operator("tpy.export", icon="EXPORT")
         if scene.tpy_report:
             layout.label(text=Path(scene.tpy_report).name, icon="TEXT")
 
 
 CLASSES = (TPYPreferences, TPY_OT_check_dependency, TPY_OT_install_dependency,
-           TPY_OT_open, TPY_OT_edit_dictionary, TPY_OT_apply_dictionary, TPY_OT_export,
-           TPY_OT_export_selection, TPY_PT_panel)
+            TPY_OT_open, TPY_OT_export,
+            TPY_PT_panel)
 
 
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
-    bpy.types.TOPBAR_MT_file_export.append(menu_export_selection)
+    bpy.types.TOPBAR_MT_file_export.append(menu_export)
     bpy.types.Scene.tpy_source = StringProperty()
     bpy.types.Scene.tpy_root = StringProperty()
     bpy.types.Scene.tpy_report = StringProperty()
-    bpy.types.Scene.tpy_edits = StringProperty(default="{}")
 
 
 def unregister():
-    bpy.types.TOPBAR_MT_file_export.remove(menu_export_selection)
-    for name in ("tpy_source", "tpy_root", "tpy_report", "tpy_edits"):
+    bpy.types.TOPBAR_MT_file_export.remove(menu_export)
+    for name in ("tpy_source", "tpy_root", "tpy_report"):
         delattr(bpy.types.Scene, name)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

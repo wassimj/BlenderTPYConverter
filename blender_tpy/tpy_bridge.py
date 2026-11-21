@@ -233,11 +233,59 @@ def topology_from_edited_mesh(geometry, requested_type, report):
     return result
 
 
+def source_mesh_dictionaries(entry, report):
+    """Index Blender metadata by world-space geometry for TPY subtopologies."""
+    source = entry.get("source_geometry", entry["geometry"])
+    metadata = entry.get("metadata", {})
+    keys = geometry_keys(source)
+    result = {"vertex": {}, "edge": {}, "face": {}}
+    for kind, domain in (("vertex", "POINT"), ("edge", "EDGE"), ("face", "FACE")):
+        for index, key in enumerate(keys[kind]):
+            dictionary = {}
+            if kind == "face" and index < len(metadata.get("faces", [])):
+                dictionary.update(metadata["faces"][index])
+            for name, attr in metadata.get("attributes", {}).items():
+                if attr.get("domain") == domain and index < len(attr.get("values", [])):
+                    value = attr["values"][index]
+                    if value is not None:
+                        dictionary[name] = value
+            if dictionary:
+                result[kind].setdefault(key, []).append(dictionary)
+    return result
+
+
+def apply_source_metadata(member, entry, lookup, report):
+    from topologicpy.Topology import Topology
+    from topologicpy.Dictionary import Dictionary
+    metadata = entry.get("metadata", {})
+    object_dictionary = {"name": entry["name"]}
+    object_dictionary.update(metadata.get("properties", {}))
+    object_dictionary.update({"mesh_" + key: value for key, value in metadata.get("mesh_properties", {}).items()})
+    Topology.SetDictionary(member, Dictionary.ByPythonDictionary(object_dictionary), silent=True)
+    applied = Counter()
+    for kind in ("Face", "Edge", "Vertex"):
+        for item in Topology.SubTopologies(member, subTopologyType=kind, silent=True) or []:
+            geometry = Topology.Geometry(item, triangulate=False)
+            item_keys = geometry_keys(geometry)[kind.lower()]
+            if len(item_keys) != 1:
+                continue
+            matches = lookup[kind.lower()].get(item_keys[0], [])
+            if len(matches) != 1 and kind == "Face":
+                # A TopologicPy face may be a triangle inside one Blender polygon.
+                corners = set(item_keys[0])
+                matches = [values[0] for key, values in lookup["face"].items()
+                           if len(values) == 1 and corners.issubset(set(key))]
+            if len(matches) == 1 and matches[0]:
+                Topology.SetDictionary(item, Dictionary.ByPythonDictionary(matches[0]), silent=True)
+                applied[kind.lower()] += 1
+    if applied:
+        report.setdefault("metadata", {}).setdefault(entry["name"], {}).update(applied)
+
+
 def export_selection(payload, output):
     """Convert Blender-selected meshes without requiring an imported TPY archive."""
     from topologicpy.Topology import Topology
     from topologicpy.Cluster import Cluster
-    from topologicpy.Dictionary import Dictionary
     report = {"export": str(output), "objects": [], "component_types": [], "warnings": []}
     members = []
     for entry in payload["objects"]:
@@ -247,10 +295,11 @@ def export_selection(payload, output):
             report["warnings"].append(f"Skipped empty mesh: {name}")
             continue
         components = mesh_components(geometry)
+        lookup = source_mesh_dictionaries(entry, report)
         types = []
         for component in components:
             member = topology_from_component(component, report)
-            Topology.SetDictionary(member, Dictionary.ByPythonDictionary({"name": name}), silent=True)
+            apply_source_metadata(member, entry, lookup, report)
             members.append(member)
             kind = Topology.TypeAsString(member)
             types.append(kind)
