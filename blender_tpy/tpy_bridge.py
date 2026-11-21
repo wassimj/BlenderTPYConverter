@@ -204,6 +204,11 @@ def topology_from_component(component, report):
     shell = Topology.ByGeometry(**component, topologyType="Shell")
     if shell is None:
         raise ValueError("Edited surface cannot form a Shell; export cancelled")
+    if Topology.TypeAsString(shell) == "Face":
+        from topologicpy.Shell import Shell
+        shell = Shell.ByFaces([shell], silent=True)
+    if shell is None or Topology.TypeAsString(shell) != "Shell":
+        raise ValueError("Edited surface cannot form a Shell; export cancelled")
     return shell
 
 
@@ -226,6 +231,42 @@ def topology_from_edited_mesh(geometry, requested_type, report):
     report["changed"].append(f"Separated mesh into a Cluster of {len(members)} components")
     report["component_types"] = [Topology.TypeAsString(member) for member in members]
     return result
+
+
+def export_selection(payload, output):
+    """Convert Blender-selected meshes without requiring an imported TPY archive."""
+    from topologicpy.Topology import Topology
+    from topologicpy.Cluster import Cluster
+    from topologicpy.Dictionary import Dictionary
+    report = {"export": str(output), "objects": [], "component_types": [], "warnings": []}
+    members = []
+    for entry in payload["objects"]:
+        name = entry["name"]
+        geometry = entry["geometry"]
+        if not geometry.get("vertices"):
+            report["warnings"].append(f"Skipped empty mesh: {name}")
+            continue
+        components = mesh_components(geometry)
+        types = []
+        for component in components:
+            member = topology_from_component(component, report)
+            Topology.SetDictionary(member, Dictionary.ByPythonDictionary({"name": name}), silent=True)
+            members.append(member)
+            kind = Topology.TypeAsString(member)
+            types.append(kind)
+            report["component_types"].append(kind)
+        report["objects"].append({"name": name, "components": len(components), "types": types})
+    if not members:
+        raise ValueError("Selected meshes contain no exportable geometry")
+    result = members[0] if len(members) == 1 else Cluster.ByTopologies(*members, silent=True)
+    if result is None:
+        raise ValueError("Could not group selected mesh components into a Cluster")
+    if not Topology.ExportToTPY(result, output, overwrite=True, silent=True):
+        raise ValueError("TopologicPy could not export the selected meshes")
+    report["root_type"] = Topology.TypeAsString(result)
+    report_path = str(Path(output).with_suffix(".report.json"))
+    Path(report_path).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return report_path
 
 
 def save_collection_with_fallback(value, output, report):
@@ -1061,7 +1102,7 @@ def export(payload, output):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("inspect", "entity", "export", "convert", "export_converted"))
+    parser.add_argument("command", choices=("inspect", "entity", "export", "convert", "export_converted", "export_selection"))
     parser.add_argument("input")
     parser.add_argument("output")
     parser.add_argument("--key")
@@ -1074,6 +1115,8 @@ def main():
         convert(args.input, args.output)
     elif args.command == "export_converted":
         print(export_converted(json.loads(Path(args.input).read_text(encoding="utf-8")), args.output))
+    elif args.command == "export_selection":
+        print(export_selection(json.loads(Path(args.input).read_text(encoding="utf-8")), args.output))
     else:
         print(export(json.loads(Path(args.input).read_text(encoding="utf-8")), args.output))
 

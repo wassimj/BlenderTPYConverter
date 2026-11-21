@@ -164,6 +164,19 @@ def world_geometry(obj):
     return geometry
 
 
+def evaluated_world_geometry(obj, depsgraph):
+    if obj.mode == "EDIT":
+        obj.update_from_editmode()
+    evaluated = obj.evaluated_get(depsgraph)
+    mesh = evaluated.to_mesh()
+    try:
+        return {"vertices": [list(evaluated.matrix_world @ vertex.co) for vertex in mesh.vertices],
+                "edges": [list(edge.vertices) for edge in mesh.edges],
+                "faces": [list(face.vertices) for face in mesh.polygons]}
+    finally:
+        evaluated.to_mesh_clear()
+
+
 def digest(data):
     return hashlib.sha256(json.dumps(data, separators=(",", ":")).encode("utf-8")).hexdigest()
 
@@ -487,6 +500,47 @@ class TPY_OT_export(Operator, ExportHelper):
             return {"CANCELLED"}
 
 
+class TPY_OT_export_selection(Operator, ExportHelper):
+    bl_idname = "tpy.export_selection"
+    bl_label = "Export selected meshes to TPY"
+    bl_description = "Convert the selected Blender mesh objects to TPY geometry"
+    filename_ext = ".tpy"
+    filter_glob: StringProperty(default="*.tpy", options={"HIDDEN"})
+
+    @classmethod
+    def poll(cls, context):
+        return any(obj.type == "MESH" for obj in context.selected_objects)
+
+    def invoke(self, context, event):
+        self.filepath = str(Path(bpy.path.abspath("//")) / "selected_meshes.tpy")
+        return super().invoke(context, event)
+
+    def execute(self, context):
+        try:
+            selected = [obj for obj in context.selected_objects if obj.type == "MESH"]
+            if not selected:
+                raise ValueError("Select at least one Blender mesh object")
+            if context.scene.tpy_source and Path(self.filepath).resolve() == Path(context.scene.tpy_source).resolve():
+                raise ValueError("Choose a different filename to preserve the imported TPY")
+            depsgraph = context.evaluated_depsgraph_get()
+            objects = [{"name": obj.name, "geometry": evaluated_world_geometry(obj, depsgraph)}
+                       for obj in selected]
+            with tempfile.TemporaryDirectory() as tmp:
+                request = Path(tmp) / "selected.json"
+                request.write_text(json.dumps({"objects": objects}), encoding="utf-8")
+                report = bridge(context.scene, "export_selection", request, self.filepath)
+            context.scene.tpy_report = report
+            self.report({"INFO"}, f"Exported {len(selected)} selected mesh object(s): {self.filepath}")
+            return {"FINISHED"}
+        except Exception as exc:
+            self.report({"ERROR"}, str(exc)[:300])
+            return {"CANCELLED"}
+
+
+def menu_export_selection(self, context):
+    self.layout.operator(TPY_OT_export_selection.bl_idname, text="Selected Meshes to TPY (.tpy)")
+
+
 class TPY_PT_panel(Panel):
     bl_label = "TPY Converter"
     bl_idname = "TPY_PT_panel"
@@ -504,6 +558,7 @@ class TPY_PT_panel(Panel):
             layout.label(text=prefs.dependency_status, icon="INFO")
         layout.operator("tpy.check_dependency", icon="FILE_REFRESH")
         layout.operator("tpy.open", icon="IMPORT")
+        layout.operator("tpy.export_selection", icon="EXPORT")
         if not scene.tpy_root:
             return
         layout.label(text=Path(scene.tpy_source).name)
@@ -519,12 +574,14 @@ class TPY_PT_panel(Panel):
 
 
 CLASSES = (TPYPreferences, TPY_OT_check_dependency, TPY_OT_install_dependency,
-           TPY_OT_open, TPY_OT_edit_dictionary, TPY_OT_apply_dictionary, TPY_OT_export, TPY_PT_panel)
+           TPY_OT_open, TPY_OT_edit_dictionary, TPY_OT_apply_dictionary, TPY_OT_export,
+           TPY_OT_export_selection, TPY_PT_panel)
 
 
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    bpy.types.TOPBAR_MT_file_export.append(menu_export_selection)
     bpy.types.Scene.tpy_source = StringProperty()
     bpy.types.Scene.tpy_root = StringProperty()
     bpy.types.Scene.tpy_report = StringProperty()
@@ -532,6 +589,7 @@ def register():
 
 
 def unregister():
+    bpy.types.TOPBAR_MT_file_export.remove(menu_export_selection)
     for name in ("tpy_source", "tpy_root", "tpy_report", "tpy_edits"):
         delattr(bpy.types.Scene, name)
     for cls in reversed(CLASSES):

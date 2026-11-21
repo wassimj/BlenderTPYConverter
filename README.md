@@ -4,11 +4,13 @@ Blender 4.3 add-on for converting TPY v2 geometry to an editable Blender mesh, w
 
 ## Install and use
 
-Download `dist/TPY-Converter-0.3.2.zip` (or the attached ZIP from a GitHub Release). Install it using **Edit > Preferences > Get Extensions > Install from Disk** and enable **TPY Converter**. In the add-on's preferences, select an external **TopologicPy Python** executable. Use **Check TopologicPy** to verify it, or **Install TopologicPy** to install or upgrade it in that Python environment. Installation runs in the background and reports its status in preferences. Enable Blender's **Online Access** for the install action. The selected Python environment must be writable and have `pip`.
+Download `dist/TPY-Converter-0.3.3.zip` (or the attached ZIP from a GitHub Release). Install it using **Edit > Preferences > Get Extensions > Install from Disk** and enable **TPY Converter**. In the add-on's preferences, select an external **TopologicPy Python** executable. Use **Check TopologicPy** to verify it, or **Install TopologicPy** to install or upgrade it in that Python environment. Installation runs in the background and reports its status in preferences. Enable Blender's **Online Access** for the install action. The selected Python environment must be writable and have `pip`.
 
 For the recommended geometry backend, first create an environment with `conda create -n blender-tpy -c conda-forge topologicpy`, then select that environment's Python executable. The add-on's install button uses `pip install --upgrade topologicpy`; PyPI does not supply the recommended `pythonocc-core` backend automatically. The check warns if that backend is missing. The extension includes its own Blender code but uses the selected external environment for TPY processing.
 
 Open the **TPY** tab in the 3D View sidebar (press **N**) and click **Import TPY as mesh**. Website: https://syntopy.io. Feedback: info@syntopy.io. Maintainer: Wassim Jabi (wassim@syntopy.io).
+
+To start with Blender geometry, select one or more mesh objects and choose **TPY > Export selected meshes to TPY** or **File > Export > Selected Meshes to TPY (.tpy)**. Evaluated modifiers and object transforms are included. Each watertight manifold component becomes a Cell; open components become Shells. Multiple components become a Cluster. The adjacent `.report.json` lists the resulting types and any skipped empty meshes. This is geometry conversion, so arbitrary Blender materials and custom properties do not become TPY dictionaries. Use **Export TPY and report** instead when editing an imported TPY and retaining its dictionaries and relationships.
 
 The main model becomes one Blender mesh named **TPY Geometry**. Original face, edge and vertex indices are stored as integer mesh attributes (`tpy_face_id`, `tpy_edge_id`, `tpy_vertex_id`). Zero means that an element has no unique source identity. Archived apertures and content become separate Blender objects parented to the main mesh, so they follow object transforms. Select directly in the viewport or Outliner; there is no slow entity list or per-selection Python subprocess.
 
@@ -34,4 +36,4 @@ Blender mesh editing may split faces, change topology and remove exact BREP geom
 
 ## Development and licence
 
-The source files are in `blender_tpy/`. To rebuild the extension with Blender 4.3 or newer, run `blender --command extension build --source-dir blender_tpy --output-filepath dist/TPY-Converter-0.3.2.zip` from this repository folder. The add-on is licensed under GNU LGPL v3.0 only. See `LICENSE` for the LGPL terms and `COPYING` for the incorporated GPL v3.0 terms. TopologicPy is installed separately in the user's chosen Python environment.
+The source files are in `blender_tpy/`. To rebuild the extension with Blender 4.3 or newer, run `blender --command extension build --source-dir blender_tpy --output-filepath dist/TPY-Converter-0.3.3.zip` from this repository folder. The add-on is licensed under GNU LGPL v3.0 only. See `LICENSE` for the LGPL terms and `COPYING` for the incorporated GPL v3.0 terms. TopologicPy is installed separately in the user's chosen Python environment.

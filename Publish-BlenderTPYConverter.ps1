@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $repository = 'wassimj/BlenderTPYConverter'
 $project = 'C:\Users\sarwj\OneDrive - Cardiff University\Blender_TPY\BlenderTPYConverter'
-$archive = Join-Path $project 'dist\TPY-Converter-0.3.2.zip'
+$archive = Join-Path $project 'dist\TPY-Converter-0.3.3.zip'
 
 function Invoke-GhProbe {
     param([string[]] $Arguments)
@@ -41,12 +41,12 @@ if ($repoCheck.ExitCode -ne 0) {
 & git push -u origin main
 if ($LASTEXITCODE -ne 0) { throw 'Git push failed.' }
 
-$releaseCheck = Invoke-GhProbe -Arguments @('release', 'view', 'v0.3.2', '--repo', $repository)
+$releaseCheck = Invoke-GhProbe -Arguments @('release', 'view', 'v0.3.3', '--repo', $repository)
 if ($releaseCheck.ExitCode -ne 0) {
     if ($releaseCheck.Message -notmatch '(?i)(not found|404)') {
         throw "Could not check the GitHub release: $($releaseCheck.Message)"
     }
-    & gh release create v0.3.2 $archive --repo $repository --title 'TPY Converter 0.3.2' --notes 'Initial LGPL v3.0 release. Install the attached ZIP through Blender Get Extensions > Install from Disk. Configure the external TopologicPy Python executable in add-on preferences.'
+    & gh release create v0.3.3 $archive --repo $repository --title 'TPY Converter 0.3.3' --notes 'Export one or several selected Blender meshes to TPY. Closed manifold components become Cells, open components become Shells, and multiple components form a Cluster. Install the attached ZIP through Blender Get Extensions > Install from Disk.'
     if ($LASTEXITCODE -ne 0) { throw 'The source was pushed, but the release could not be created.' }
 }
 
