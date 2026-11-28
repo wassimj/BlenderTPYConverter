@@ -207,19 +207,45 @@ def custom_properties(data):
 
 
 def put_dictionary_properties(obj, dictionary):
+    """Store original TPY keys losslessly through Blender-safe aliases."""
     aliases = {}
     encoded = []
+    keys = {str(key) for key in dictionary}
+    used = set(str(key) for key in obj.keys()) | SYSTEM_PROPERTIES | keys
+    assigned = set()
     for key, value in dictionary.items():
-        name = str(key)
-        if name in SYSTEM_PROPERTIES or name.startswith("_"):
-            name = "TPY " + name
-            aliases[name] = str(key)
-        try:
-            obj[name] = value
-        except (TypeError, ValueError):
-            obj[name] = json.dumps(value, ensure_ascii=False)
+        original = str(key)
+        name = original
+        if (not name or name.startswith("_") or "\x00" in name
+                or name in SYSTEM_PROPERTIES or len(name.encode("utf-8")) > 63
+                or name in assigned):
+            # Keep a readable prefix and a stable digest; never split UTF-8.
+            prefix = name.replace("\x00", "_").encode("utf-8")[:40].decode("utf-8", errors="ignore")
+            if not prefix or prefix.startswith("_"):
+                prefix = "TPY " + prefix
+            prefix = prefix.encode("utf-8")[:40].decode("utf-8", errors="ignore")
+            counter = 0
+            while True:
+                token = hashlib.sha256((original + "\x00" + str(counter)).encode("utf-8")).hexdigest()[:16]
+                name = prefix + "~" + token
+                if name not in used and name not in assigned:
+                    break
+                counter += 1
+            aliases[name] = original
+        assigned.add(name)
+        # Nested IDProperty groups have the same key length limit. JSON also
+        # preserves nulls, mixed arrays, booleans and nested dictionary keys.
+        if isinstance(value, (dict, list, tuple)) or value is None or isinstance(value, bool):
+            obj[name] = json.dumps(value, ensure_ascii=False, allow_nan=False)
             encoded.append(name)
-    obj["tpy_dictionary_key_map"] = json.dumps({"aliases": aliases, "json": encoded})
+        else:
+            try:
+                obj[name] = value
+            except (TypeError, ValueError, OverflowError, RuntimeError):
+                obj[name] = json.dumps(value, ensure_ascii=False, allow_nan=False)
+                encoded.append(name)
+    obj["tpy_dictionary_key_map"] = json.dumps({"aliases": aliases, "json": encoded}, ensure_ascii=False)
+
 
 
 def dictionary_properties(obj):

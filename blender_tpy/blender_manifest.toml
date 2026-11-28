@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "blender_tpy"
-version = "0.3.5"
+version = "0.3.6"
 name = "TPY Converter"
 tagline = "Edit TopologicPy geometry and dictionaries in Blender"
 maintainer = "Wassim Jabi <wassim@syntopy.io>"
