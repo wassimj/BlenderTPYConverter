@@ -1,12 +1,16 @@
 # TPY Converter
 
-Blender add-on for converting TPY v2 geometry to an editable Blender mesh, while carrying the original TPY archive and entity dictionaries for best-effort export. TopologicPy runs in the configured external Python environment; it is not installed into Blender's Python.
+Blender add-on for converting TPY v3 geometry to an editable Blender mesh, while carrying the original TPY archive and entity dictionaries for best-effort export. TopologicPy runs in the configured external Python environment; it is not installed into Blender's Python.
+
+## TPY format compatibility
+
+Version 0.3.5 requires TopologicPy 0.9.94 or newer with TPY format 3 and PythonOCC. Regenerate TPY v1/v2 files with a compatible converter before importing them. Apertures are content topologies tagged with `type = aperture`; preserve this property to keep their aperture classification. Older `.blend` preservation snapshots containing TPY v2 must be regenerated. TPY manifests are limited to 256 MiB, matching the codec.
 
 ## Install and use
 
-Download `dist/TPY-Converter-0.3.4.zip` (or the attached ZIP from a GitHub Release). Install it using **Edit > Preferences > Get Extensions > Install from Disk** and enable **TPY Converter**. In the add-on's preferences, select an external **TopologicPy Python** executable. Use **Check TopologicPy** to verify it, or **Install TopologicPy** to install or upgrade it in that Python environment. Installation runs in the background and reports its status in preferences. Enable Blender's **Online Access** for the install action. The selected Python environment must be writable and have `pip`.
+Download `dist/TPY-Converter-0.3.5.zip` (or the attached ZIP from a GitHub Release). Install it using **Edit > Preferences > Get Extensions > Install from Disk** and enable **TPY Converter**. In the add-on's preferences, select an external **TopologicPy Python** executable. Use **Check TopologicPy** to verify it, or **Install TopologicPy** to install or upgrade it in that Python environment. Installation runs in the background and reports its status in preferences. Enable Blender's **Online Access** for the install action. The selected Python environment must be writable and have `pip`.
 
-For the recommended geometry backend, first create an environment with `conda create -n blender-tpy -c conda-forge topologicpy`, then select that environment's Python executable. The add-on's install button uses `pip install --upgrade topologicpy`; PyPI does not supply the recommended `pythonocc-core` backend automatically. The check warns if that backend is missing. The extension includes its own Blender code but uses the selected external environment for TPY processing.
+For the recommended geometry backend, first create an environment with `conda create -n blender-tpy -c conda-forge topologicpy`, then select that environment's Python executable. The add-on's install button uses `pip install --upgrade topologicpy==0.9.94`; PyPI does not supply the recommended `pythonocc-core` backend automatically. The check warns if that backend is missing. The extension includes its own Blender code but uses the selected external environment for TPY processing.
 
 Open the **TPY** tab in the 3D View sidebar (press **N**) and click **Import TPY as mesh**. Website: https://syntopy.io. Feedback: info@syntopy.io. Maintainer: Wassim Jabi (wassim@syntopy.io).
 
@@ -36,4 +40,4 @@ Blender mesh editing may split faces, change topology and remove exact BREP geom
 
 ## Development and licence
 
-The source files are in `blender_tpy/`. To rebuild the extension with Blender 5.3 or newer, run `blender --command extension build --source-dir blender_tpy --output-filepath dist/TPY-Converter-0.3.4.zip` from this repository folder. The add-on is licensed under GNU LGPL v3.0 only. See `LICENSE` for the LGPL terms and `COPYING` for the incorporated GPL v3.0 terms. TopologicPy is installed separately in the user's chosen Python environment.
+The source files are in `blender_tpy/`. To rebuild the extension with Blender 5.3 or newer, run `blender --command extension build --source-dir blender_tpy --output-filepath dist/TPY-Converter-0.3.5.zip` from this repository folder. The add-on is licensed under GNU LGPL v3.0 only. See `LICENSE` for the LGPL terms and `COPYING` for the incorporated GPL v3.0 terms. TopologicPy is installed separately in the user's chosen Python environment.

@@ -723,7 +723,7 @@ def export_converted(payload, output):
         for child_id, child in children.items():
             if child_id not in original_children:
                 continue
-            record = deepcopy(original_children[child_id])
+            record = deepcopy(next((o for o in manifest["objects"] if o["id"] == child_id), original_children[child_id])) if not payload["geometry_changed"] else deepcopy(original_children[child_id])
             if child_id in payload.get("dictionaries", {}):
                 record["dictionary"] = encode(payload["dictionaries"][child_id])
             if child.get("changed"):
@@ -821,8 +821,22 @@ def export_converted(payload, output):
 
 
 def read_archive(path):
+    from topologicpy.io.tpy import TPYCodec, _MAX_MANIFEST_BYTES
     with zipfile.ZipFile(path) as archive:
-        manifest = json.loads(archive.read("manifest.json"))
+        names = archive.namelist()
+        if len(names) != len(set(names)):
+            raise ValueError("Duplicate TPY archive members")
+        info = archive.getinfo("manifest.json")
+        if info.file_size > _MAX_MANIFEST_BYTES:
+            raise ValueError(f"TPY manifest is {info.file_size:,} bytes; limit is {_MAX_MANIFEST_BYTES:,}")
+        with archive.open(info) as stream:
+            data = stream.read(_MAX_MANIFEST_BYTES + 1)
+        if len(data) > _MAX_MANIFEST_BYTES:
+            raise ValueError("TPY manifest exceeds the permitted size")
+        manifest = json.loads(data)
+        if not isinstance(manifest, dict) or manifest.get("format") != "topologicpy.tpy" or manifest.get("formatVersion") != 3:
+            raise ValueError("TPY Converter 0.3.5 requires TPY format 3. Regenerate older TPY files using TopologicPy 0.9.94 or newer.")
+        TPYCodec._ValidateGraphManifest(manifest, names)
     return manifest
 
 
@@ -912,7 +926,8 @@ def entity(path, key, output):
             standalone = Path(tmp) / "object.tpy"
             m = dict(manifest, rootObject=key, objects=[obj], relations=[])
             with zipfile.ZipFile(standalone, "w", zipfile.ZIP_DEFLATED) as dest:
-                dest.writestr("manifest.json", json.dumps(m))
+                from topologicpy.io.tpy import _manifest_bytes
+                dest.writestr("manifest.json", _manifest_bytes(m))
                 dest.writestr(obj["geometry"]["path"], z.read(obj["geometry"]["path"]))
             selected = TPYCodec.load(standalone)
     if selected is None:
@@ -939,14 +954,32 @@ def patch_dictionary(manifest, key, value, warnings, source):
 
 
 def write_archive(source, target, manifest, extras=None):
+    from topologicpy.io.tpy import TPYCodec, _manifest_bytes
     extras = extras or {}
-    with zipfile.ZipFile(source) as original, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as out:
-        for name in original.namelist():
-            if name != "manifest.json" and name not in extras:
-                out.writestr(name, original.read(name))
-        for name, data in extras.items():
-            out.writestr(name, data)
-        out.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, separators=(",", ":")))
+    if manifest.get("format") != "topologicpy.tpy" or manifest.get("formatVersion") != 3:
+        raise ValueError("Only TPY format 3 can be written")
+    # TPY v3 rejects unreferenced members. Copy only geometry explicitly
+    # referenced by the final object table, including any edited children.
+    geometry_names = {o["geometry"]["path"] for o in manifest["objects"] if "geometry" in o}
+    TPYCodec._ValidateGraphManifest(manifest, geometry_names | {"manifest.json"})
+    encoded = _manifest_bytes(manifest)
+    target = Path(target)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tpy", delete=False) as stream:
+            temporary = Path(stream.name)
+        with zipfile.ZipFile(source) as original, zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as out:
+            checksums = {o["geometry"]["path"]: o["geometry"]["sha256"] for o in manifest["objects"] if "geometry" in o}
+            for name in sorted(geometry_names):
+                data = extras[name] if name in extras else original.read(name)
+                if hashlib.sha256(data).hexdigest() != checksums[name]:
+                    raise ValueError(f"Geometry checksum mismatch: {name}")
+                out.writestr(name, data)
+            out.writestr("manifest.json", encoded)
+        os.replace(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def locator_for(path, key):
@@ -991,7 +1024,7 @@ def transform_archive(source, output, original_manifest, matrix, report):
     from topologicpy.io.tpy import _brep_data, _make_locator, _signature
     root_id = original_manifest["rootObject"]
     root = Topology.Transform(Topology.Load(source), matrix)
-    if root is None or not Topology.ExportToTPY(root, output, overwrite=True):
+    if root is None or not Topology.ExportToTPY(root, output, overwrite=True, includeContents=False, includeApertures=False):
         raise ValueError("TopologicPy could not export the object transformation")
     transformed_manifest = read_archive(output)
     transformed_root = transformed_manifest["rootObject"]
@@ -1046,23 +1079,42 @@ def transform_archive(source, output, original_manifest, matrix, report):
 
 
 def apply_relations(manifest, source, additions, removals, report, extras):
+    objects = {o["id"]: o for o in manifest["objects"]}
+    def is_aperture(record):
+        d = decode(record.get("dictionary", {}))
+        value = d.get("type") if isinstance(d, dict) else None
+        return isinstance(value, str) and value.casefold() == "aperture"
     for removal in removals:
         before = len(manifest["relations"])
+        child = removal["child"]
+        kind = removal["kind"]
         manifest["relations"] = [r for r in manifest["relations"]
-                                 if not (r["kind"] == removal["kind"] and r["childObject"] == removal["child"])]
-        report["changed"].append(f"Removed {before - len(manifest['relations'])} {removal['kind']} relationships for {removal['child']}")
+            if not (r["childObject"] == child and r["kind"] == "content" and
+                    (kind == "content" or (kind == "aperture" and is_aperture(objects[child]))))]
+        report["changed"].append(f"Removed {before - len(manifest['relations'])} {kind} relationships for {child}")
     for addition in additions:
-        child = addition.get("child") or new_child(source, addition["mesh"], addition["kind"], manifest, extras)
-        if child not in {o["id"] for o in manifest["objects"]}:
+        kind = addition["kind"]
+        if kind not in ("content", "aperture"):
+            raise ValueError(f"Unsupported relationship: {kind}")
+        child = addition.get("child") or new_child(source, addition["mesh"], kind, manifest, extras)
+        objects = {o["id"]: o for o in manifest["objects"]}
+        if child not in objects:
             raise ValueError(f"Unknown child entity {child}")
+        if kind == "aperture":
+            dictionary = decode(objects[child].get("dictionary", {}))
+            if not isinstance(dictionary, dict):
+                raise ValueError("Aperture dictionary must be a mapping")
+            dictionary["type"] = "aperture"
+            objects[child]["dictionary"] = encode(dictionary)
         host = addition["host"]
         host_locator = locator_for(source, host) if "/" in host else None
-        relation = {"kind": addition["kind"], "hostObject": host.split("/")[0],
+        relation = {"kind": "content", "hostObject": host.split("/")[0],
                     "childObject": child, "context": [0.5, 0.5, 0.5]}
         if host_locator:
             relation["hostLocator"] = host_locator
-        manifest.setdefault("relations", []).append(relation)
-        report["changed"].append(f"Assigned {addition['kind']} {child} to {host}")
+        if relation not in manifest.setdefault("relations", []):
+            manifest["relations"].append(relation)
+        report["changed"].append(f"Assigned {kind} {child} to {host}")
 
 
 def export(payload, output):
@@ -1149,7 +1201,18 @@ def export(payload, output):
     return report_path
 
 
+def require_tpy_v3():
+    from importlib.metadata import version
+    from topologicpy.io import tpy
+    import re
+    installed = version("topologicpy")
+    parts = re.match(r"^(\d+)\.(\d+)\.(\d+)", installed)
+    if not parts or tuple(map(int, parts.groups())) < (0, 9, 94) or getattr(tpy, "_VERSION", None) != 3:
+        raise RuntimeError(f"TPY Converter requires TopologicPy >= 0.9.94 with TPY format 3; found {installed}, format {getattr(tpy, '_VERSION', 'unknown')}")
+
+
 def main():
+    require_tpy_v3()
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("inspect", "entity", "export", "convert", "export_converted", "export_selection"))
     parser.add_argument("input")

@@ -34,11 +34,18 @@ def probe_python(path):
     script = ("import importlib.util, importlib.metadata, json, sys; "
               "print(json.dumps({'python':sys.version.split()[0], "
               "'topologicpy':importlib.metadata.version('topologicpy') if importlib.util.find_spec('topologicpy') else None, "
-              "'pythonocc':bool(importlib.util.find_spec('OCC'))}))")
+              "'pythonocc':bool(importlib.util.find_spec('OCC')), "
+              "'tpy_format':getattr(__import__('topologicpy.io.tpy',fromlist=['_VERSION']),'_VERSION',None) if importlib.util.find_spec('topologicpy') else None}))")
     result = subprocess.run([path, "-c", script], capture_output=True, text=True, timeout=20)
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout).strip()[-400:])
     return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def compatible_dependency(info):
+    import re
+    match = re.match(r"^(\d+)\.(\d+)\.(\d+)", info.get("topologicpy") or "")
+    return bool(match and tuple(map(int, match.groups())) >= (0, 9, 94) and info.get("tpy_format") == 3)
 
 
 class TPYPreferences(AddonPreferences):
@@ -72,12 +79,14 @@ class TPY_OT_check_dependency(Operator):
             version = info["topologicpy"]
             if not version:
                 message = "TopologicPy is missing; click Install TopologicPy"
+            elif not compatible_dependency(info):
+                message = f"TopologicPy {version} / TPY {info.get('tpy_format')} is incompatible; install 0.9.94 or newer (TPY v3)"
             elif not info["pythonocc"]:
                 message = f"TopologicPy {version} found; pythonocc-core is missing (use Conda)"
             else:
                 message = f"Ready: TopologicPy {version}, pythonocc-core, Python {info['python']}"
             addon_preferences(context).dependency_status = message
-            self.report({"INFO" if version and info["pythonocc"] else "WARNING"}, message)
+            self.report({"INFO" if compatible_dependency(info) and info["pythonocc"] else "WARNING"}, message)
             return {"FINISHED"}
         except Exception as exc:
             addon_preferences(context).dependency_status = f"Check failed: {str(exc)[:160]}"
@@ -101,8 +110,8 @@ def poll_install():
             try:
                 info = probe_python(bpy.path.abspath(prefs.python_executable))
                 prefs.dependency_status = (f"Installed TopologicPy {info['topologicpy']} with pythonocc-core"
-                                           if info["pythonocc"] else
-                                           f"Installed TopologicPy {info['topologicpy']}; pythonocc-core missing (use Conda)")
+                                           if compatible_dependency(info) and info["pythonocc"] else
+                                           f"Installed TopologicPy {info['topologicpy']}; check TPY v3 and pythonocc-core compatibility")
             except Exception as exc:
                 prefs.dependency_status = f"Install completed; check failed: {str(exc)[:120]}"
     _install_process = None
@@ -127,7 +136,7 @@ class TPY_OT_install_dependency(Operator):
             log = Path(tempfile.gettempdir()) / "blender_tpy_install.log"
             with log.open("w", encoding="utf-8") as stream:
                 _install_process = subprocess.Popen(
-                    [path, "-m", "pip", "install", "--upgrade", "topologicpy"],
+                    [path, "-m", "pip", "install", "--upgrade", "topologicpy==0.9.94"],
                     stdout=stream, stderr=subprocess.STDOUT,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             _install_log = str(log)
